@@ -1,0 +1,6 @@
+{
+  "name": "انهض — منظم المهام ومؤقت التركيز",
+  "description": "تطبيق عربي بسيط لتنظيم مهام الدراسة والتمارين ومحاربة التسويف بأكثر من ألف جملة تحفيزية وتنبيهات المواعيد ومؤقت بومودورو.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

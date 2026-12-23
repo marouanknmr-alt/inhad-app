@@ -1,0 +1,10 @@
+{
+  "appId": "app.inhad.tasks",
+  "appName": "انهض",
+  "webDir": "dist",
+  "backgroundColor": "#0B1120",
+  "android": {
+    "backgroundColor": "#0B1120",
+    "allowMixedContent": false
+  }
+}

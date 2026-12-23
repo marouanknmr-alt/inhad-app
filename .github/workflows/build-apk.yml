@@ -1,0 +1,125 @@
+name: Build Inhad Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build web app (offline bundle)
+        run: npm run build
+
+      - name: Generate Android project and sync assets
+        run: |
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+
+      - name: Apply app launcher icons and Android permissions
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, sys
+          try:
+              from PIL import Image
+          except ImportError:
+              subprocess.check_call([sys.executable, "-m", "pip", "install", "--break-system-packages", "--quiet", "pillow"])
+              from PIL import Image
+
+          sizes = {
+              "mipmap-mdpi": (48, 108),
+              "mipmap-hdpi": (72, 162),
+              "mipmap-xhdpi": (96, 216),
+              "mipmap-xxhdpi": (144, 324),
+              "mipmap-xxxhdpi": (192, 432),
+          }
+
+          res_dir = "android/app/src/main/res"
+          any_icon = Image.open("public/pwa-512x512.png").convert("RGBA")
+          mask_icon = Image.open("public/pwa-maskable-512x512.png").convert("RGBA")
+
+          for folder, (legacy_px, fg_px) in sizes.items():
+              target = os.path.join(res_dir, folder)
+              if not os.path.isdir(target):
+                  continue
+              any_icon.resize((legacy_px, legacy_px), Image.Resampling.LANCZOS).save(
+                  os.path.join(target, "ic_launcher.png")
+              )
+              any_icon.resize((legacy_px, legacy_px), Image.Resampling.LANCZOS).save(
+                  os.path.join(target, "ic_launcher_round.png")
+              )
+              mask_icon.resize((fg_px, fg_px), Image.Resampling.LANCZOS).save(
+                  os.path.join(target, "ic_launcher_foreground.png")
+              )
+
+          bg_xml_path = os.path.join(res_dir, "values", "ic_launcher_background.xml")
+          if os.path.isdir(os.path.dirname(bg_xml_path)):
+              with open(bg_xml_path, "w", encoding="utf-8") as f:
+                  f.write(
+                      '<?xml version="1.0" encoding="utf-8"?>\n'
+                      '<resources>\n'
+                      '    <color name="ic_launcher_background">#0F172A</color>\n'
+                      '</resources>\n'
+                  )
+
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              manifest = f.read()
+
+          perms = [
+              '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+              '    <uses-permission android:name="android.permission.VIBRATE" />',
+          ]
+          missing = [p for p in perms if p.strip() not in manifest]
+          if missing:
+              manifest = manifest.replace(
+                  "</manifest>",
+                  "\n" + "\n".join(missing) + "\n</manifest>"
+              )
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(manifest)
+          PY
+
+      - name: Build standalone Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK artifact
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk inhad.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: inhad-apk
+          path: inhad.apk
+          retention-days: 30
