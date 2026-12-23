@@ -202,7 +202,7 @@ export function TodayView({
                 onClick={onResetToday}
                 className="whitespace-nowrap shrink-0 rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-800"
               >
-                بدء يوم جديد
+                إفراغ المهام ليوم جديد
               </button>
             ) : (
               firstActionableTask && (
@@ -416,7 +416,7 @@ export function TodayView({
           <div className="rounded-xl border border-dashed border-slate-300 bg-white/50 px-6 py-12 text-center dark:border-slate-700 dark:bg-slate-900/40">
             <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
               {filter === 'all'
-                ? 'لا توجد مهام بعد. أضف أول مهمة ليبدأ التذكير في موعدها.'
+                ? 'لا توجد مهام لليوم بعد. أضف نظامك الخاص حسب وقتك وسيبدأ التذكير في موعدها.'
                 : filter === 'completed'
                 ? 'لم تكمل أي مهمة بعد.'
                 : 'أنهيت جميع المهام المتبقية.'}

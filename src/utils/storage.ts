@@ -95,6 +95,25 @@ function safeParse<T>(raw: string | null, fallback: T): T {
   }
 }
 
+export function archiveTasksSnapshot(dateKey: string, tasks: Task[]) {
+  if (!dateKey || tasks.length === 0) return;
+  try {
+    const logs = loadDailyLogs();
+    const existing = logs[dateKey];
+    const completedTasks = tasks.filter((t) => t.completed).length;
+    const totalTasks = tasks.length;
+    logs[dateKey] = {
+      date: dateKey,
+      completedTasks: Math.max(existing?.completedTasks ?? 0, completedTasks),
+      totalTasks: Math.max(existing?.totalTasks ?? 0, totalTasks),
+      focusMinutes: existing?.focusMinutes ?? 0,
+    };
+    saveDailyLogs(logs);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function loadTasks(): Task[] {
   try {
     const raw = localStorage.getItem(KEYS.TASKS);
@@ -103,37 +122,28 @@ export function loadTasks(): Task[] {
 
     if (!raw) {
       localStorage.setItem(KEYS.LAST_DATE, today);
-      const starter = createStarterTasks();
-      saveTasks(starter);
-      return starter;
+      saveTasks([], today);
+      return [];
     }
 
     const tasks = safeParse<Task[]>(raw, []);
     if (lastDate && lastDate !== today) {
-      // New day: keep the user's schedule template but reset completion & alerts
-      const reset = tasks.map((t) => ({
-        ...t,
-        completed: false,
-        completedAt: undefined,
-        snoozedUntil: undefined,
-        snoozeCount: 0,
-        lastAlertKey: undefined,
-      }));
-      localStorage.setItem(KEYS.LAST_DATE, today);
-      saveTasks(reset);
-      return reset;
+      // New day: archive yesterday's progress into history and start today empty
+      archiveTasksSnapshot(lastDate, tasks);
+      saveTasks([], today);
+      return [];
     }
 
     return tasks;
   } catch {
-    return createStarterTasks();
+    return [];
   }
 }
 
-export function saveTasks(tasks: Task[]) {
+export function saveTasks(tasks: Task[], dateKey?: string) {
   try {
     localStorage.setItem(KEYS.TASKS, JSON.stringify(tasks));
-    localStorage.setItem(KEYS.LAST_DATE, getTodayKey());
+    localStorage.setItem(KEYS.LAST_DATE, dateKey ?? getTodayKey());
   } catch {
     // Ignore storage quota errors
   }

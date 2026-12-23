@@ -30,9 +30,9 @@ import {
 } from './data/phrases';
 import {
   applyStreakSnapshot,
+  archiveTasksSnapshot,
   buildBackupJson,
   clearAllStoredData,
-  createStarterTasks,
   getTodayKey,
   loadDailyLogs,
   loadSeenPhraseIds,
@@ -54,7 +54,7 @@ import {
 } from './utils/sound';
 import { getTaskTimingState } from './utils/time';
 import { TodayView } from './components/TodayView';
-import { TimerView } from './components/TimerView';
+import { RunningTimerStatus, TimerView } from './components/TimerView';
 import { WeeklyLogView } from './components/WeeklyLogView';
 import { SettingsView } from './components/SettingsView';
 import { TaskModal } from './components/TaskModal';
@@ -112,6 +112,17 @@ export default function App({ onDownloadOfflineFile }: AppProps = {}) {
   // Timer state link
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [autoStartSignal, setAutoStartSignal] = useState(0);
+  const [runningTimer, setRunningTimer] = useState<RunningTimerStatus>({
+    isRunning: false,
+    mode: 'pomodoro',
+    phase: 'focus',
+    displayText: '25:00',
+  });
+  const activeDateKeyRef = useRef<string>(getTodayKey());
+  const tasksRef = useRef<Task[]>(tasks);
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
 
   // Draw a guaranteed-unseen hidden phrase and persist history
   const drawUnseenPhrase = useCallback((category: PhraseCategory): Phrase => {
@@ -210,7 +221,7 @@ export default function App({ onDownloadOfflineFile }: AppProps = {}) {
 
   // Persist state locally
   useEffect(() => {
-    saveTasks(tasks);
+    saveTasks(tasks, activeDateKeyRef.current);
   }, [tasks]);
 
   useEffect(() => {
@@ -258,12 +269,46 @@ export default function App({ onDownloadOfflineFile }: AppProps = {}) {
     });
   }, [tasks, sessions]);
 
-  // Live 1-second clock
+  // Live 1-second clock + automatic midnight/new-day rollover (archives yesterday & clears tasks)
   useEffect(() => {
-    const id = window.setInterval(() => {
-      setNow(new Date());
-    }, 1000);
-    return () => window.clearInterval(id);
+    const tick = () => {
+      const current = new Date();
+      setNow(current);
+      const todayKey = getTodayKey();
+      if (todayKey !== activeDateKeyRef.current) {
+        const previousDate = activeDateKeyRef.current;
+        const previousTasks = tasksRef.current;
+        if (previousTasks.length > 0) {
+          archiveTasksSnapshot(previousDate, previousTasks);
+          setDailyLogs(loadDailyLogs());
+        }
+        activeDateKeyRef.current = todayKey;
+        saveTasks([], todayKey);
+        setTasks([]);
+        setBannerPhrase(null);
+        lastBannerKeyRef.current = 'calm';
+        setActiveAlert((curr) =>
+          curr && (curr.kind === 'due' || curr.kind === 'late') ? null : curr
+        );
+      }
+    };
+
+    const id = window.setInterval(tick, 1000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        tick();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', tick);
+    window.addEventListener('pageshow', tick);
+
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', tick);
+      window.removeEventListener('pageshow', tick);
+    };
   }, []);
 
   const initialMountTimeRef = useRef<number>(Date.now());
@@ -532,21 +577,15 @@ export default function App({ onDownloadOfflineFile }: AppProps = {}) {
   };
 
   const handleResetToday = () => {
-    setTasks((prev) =>
-      prev.map((t) => ({
-        ...t,
-        completed: false,
-        completedAt: undefined,
-        snoozedUntil: undefined,
-        snoozeCount: 0,
-        lastAlertKey: undefined,
-      }))
-    );
+    setTasks([]);
+    setBannerPhrase(null);
+    lastBannerKeyRef.current = 'calm';
   };
 
   const handleStartTaskTimer = (task: Task) => {
-    setSelectedTaskId(task.id);
     setView('timer');
+    if (runningTimer.isRunning) return;
+    setSelectedTaskId(task.id);
     setAutoStartSignal((n) => n + 1);
   };
 
@@ -569,10 +608,11 @@ export default function App({ onDownloadOfflineFile }: AppProps = {}) {
 
   const handleAlertStartTimer = (taskId?: string) => {
     setActiveAlert(null);
+    setView('timer');
+    if (runningTimer.isRunning) return;
     if (taskId) {
       setSelectedTaskId(taskId);
     }
-    setView('timer');
     setAutoStartSignal((n) => n + 1);
   };
 
@@ -723,7 +763,8 @@ export default function App({ onDownloadOfflineFile }: AppProps = {}) {
 
   const handleResetAllData = () => {
     clearAllStoredData();
-    setTasks(createStarterTasks());
+    activeDateKeyRef.current = getTodayKey();
+    setTasks([]);
     setSessions([]);
     setDailyLogs({});
     setStreakCount(0);
@@ -787,6 +828,31 @@ export default function App({ onDownloadOfflineFile }: AppProps = {}) {
         </div>
       </header>
 
+      {/* Compact live running timer bar when browsing other tabs */}
+      {runningTimer.isRunning && view !== 'timer' && (
+        <div className="border-b border-amber-200 bg-amber-50/90 dark:border-amber-900/60 dark:bg-amber-950/50">
+          <div className="mx-auto flex max-w-4xl items-center justify-between gap-3 px-4 py-2 sm:px-6">
+            <button
+              type="button"
+              onClick={() => setView('timer')}
+              className="flex min-w-0 flex-1 items-center justify-between gap-3 text-right"
+            >
+              <span className="flex min-w-0 items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                <Timer className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  {runningTimer.phase === 'break'
+                    ? 'استراحة جارية'
+                    : runningTimer.taskTitle || 'جلسة تركيز جارية'}
+                </span>
+              </span>
+              <span className="font-mono-num shrink-0 text-sm font-bold text-amber-800 dark:text-amber-300">
+                {runningTimer.displayText}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main container */}
       <main className="mx-auto max-w-4xl px-4 pb-24 pt-7 sm:px-6 md:pb-14 md:pt-10">
         {view === 'today' && (
@@ -823,6 +889,7 @@ export default function App({ onDownloadOfflineFile }: AppProps = {}) {
             onRotateFocusPhrase={handleRotateFocusPhrase}
             sessions={sessions}
             autoStartSignal={autoStartSignal}
+            onTimerStatusChange={setRunningTimer}
             onSessionComplete={handleSessionComplete}
           />
         </div>

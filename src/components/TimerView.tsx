@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
-  Pause,
   Play,
   RotateCcw,
+  X,
 } from 'lucide-react';
 import {
   ActiveTimerState,
@@ -15,6 +15,14 @@ import {
 import { formatDurationSeconds } from '../utils/time';
 import { loadActiveTimer, saveActiveTimer } from '../utils/storage';
 
+export interface RunningTimerStatus {
+  isRunning: boolean;
+  mode: TimerMode;
+  phase: 'focus' | 'break';
+  displayText: string;
+  taskTitle?: string;
+}
+
 interface TimerViewProps {
   tasks: Task[];
   selectedTaskId: string | null;
@@ -23,6 +31,7 @@ interface TimerViewProps {
   onRotateFocusPhrase: () => void;
   sessions: FocusSession[];
   autoStartSignal: number;
+  onTimerStatusChange?: (status: RunningTimerStatus) => void;
   onSessionComplete: (payload: {
     taskId?: string;
     taskTitle?: string;
@@ -76,10 +85,12 @@ export function TimerView({
   onRotateFocusPhrase,
   sessions,
   autoStartSignal,
+  onTimerStatusChange,
   onSessionComplete,
 }: TimerViewProps) {
-  // Restore persisted timer once on initial mount (survives weak-phone browser reloads!)
+  // Restore persisted timer once on initial mount (survives weak-phone browser reloads & APK restarts!)
   const initialSavedRef = useRef<ActiveTimerState | null>(loadActiveTimer());
+  const [confirmCancel, setConfirmCancel] = useState(false);
 
   const [mode, setMode] = useState<TimerMode>(
     () => initialSavedRef.current?.mode ?? 'pomodoro'
@@ -205,10 +216,11 @@ export function TimerView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // When user clicks "Start Task" from Today view or AlertModal
+  // When user clicks "Start Task" from Today view or AlertModal (never interrupt a running timer!)
   useEffect(() => {
     if (autoStartSignal === lastAutoStartRef.current) return;
     lastAutoStartRef.current = autoStartSignal;
+    if (isRunning) return;
 
     const task = tasks.find((t) => t.id === selectedTaskId);
     let nextMode: TimerMode = 'pomodoro';
@@ -236,6 +248,7 @@ export function TimerView({
     targetEndTimeRef.current = targetEnd;
     startedAtRef.current = null;
 
+    setConfirmCancel(false);
     setMode(nextMode);
     setCustomMinutes(nextCustom);
     setPhase('focus');
@@ -255,16 +268,36 @@ export function TimerView({
       pausedElapsedSeconds: 0,
     });
     onRotateFocusPhrase();
-  }, [autoStartSignal, selectedTaskId, tasks, customMinutes, onRotateFocusPhrase]);
+  }, [
+    autoStartSignal,
+    isRunning,
+    selectedTaskId,
+    tasks,
+    customMinutes,
+    onRotateFocusPhrase,
+  ]);
 
-  // Persist paused/idle edits when task link changes
+  // Report live running state upward so App can show a persistent bar on other tabs
   useEffect(() => {
-    const saved = loadActiveTimer();
-    if (!saved) return;
-    if (saved.linkedTaskId !== selectedTaskId) {
-      saveActiveTimer({ ...saved, linkedTaskId: selectedTaskId });
-    }
-  }, [selectedTaskId]);
+    if (!onTimerStatusChange) return;
+    onTimerStatusChange({
+      isRunning,
+      mode,
+      phase,
+      displayText: formatDurationSeconds(
+        mode === 'stopwatch' ? elapsedSeconds : secondsLeft
+      ),
+      taskTitle: linkedTask?.title,
+    });
+  }, [
+    onTimerStatusChange,
+    isRunning,
+    mode,
+    phase,
+    elapsedSeconds,
+    secondsLeft,
+    linkedTask?.title,
+  ]);
 
   // Wall-clock accurate timer loop (also handles phone sleep / tab backgrounding cleanly!)
   useEffect(() => {
@@ -348,11 +381,16 @@ export function TimerView({
         syncTick();
       }
     };
+    const onResume = () => syncTick();
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onResume);
+    window.addEventListener('pageshow', onResume);
 
     return () => {
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onResume);
+      window.removeEventListener('pageshow', onResume);
     };
   }, [
     isRunning,
@@ -403,65 +441,27 @@ export function TimerView({
         pausedElapsedSeconds: 0,
       });
     }
+    setConfirmCancel(false);
     if (phase === 'focus' && !focusPhrase) {
       onRotateFocusPhrase();
     }
   };
 
-  const pauseTimer = () => {
-    if (mode === 'stopwatch') {
-      const currentElapsed = startedAtRef.current
-        ? Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000))
-        : elapsedSeconds;
-      startedAtRef.current = null;
-      setElapsedSeconds(currentElapsed);
-      setIsRunning(false);
-      persistState({
-        mode,
-        phase,
-        customMinutes,
-        linkedTaskId: selectedTaskId,
-        isRunning: false,
-        targetEndTimeMs: null,
-        pausedSecondsLeft: 0,
-        startedAtMs: null,
-        pausedElapsedSeconds: currentElapsed,
-      });
-    } else {
-      const remaining = targetEndTimeRef.current
-        ? Math.max(0, Math.ceil((targetEndTimeRef.current - Date.now()) / 1000))
-        : secondsLeft;
-      targetEndTimeRef.current = null;
-      setSecondsLeft(remaining);
-      setIsRunning(false);
-      persistState({
-        mode,
-        phase,
-        customMinutes,
-        linkedTaskId: selectedTaskId,
-        isRunning: false,
-        targetEndTimeMs: null,
-        pausedSecondsLeft: remaining,
-        startedAtMs: null,
-        pausedElapsedSeconds: 0,
-      });
-    }
-  };
-
-  const handleToggleRunning = () => {
-    if (isRunning) pauseTimer();
-    else startTimer();
-  };
-
-  const handleReset = () => {
+  const handleCancelConfirmed = () => {
     const freshSecs = getPlannedDurationSeconds(mode, phase, customMinutes);
     targetEndTimeRef.current = null;
     startedAtRef.current = null;
     setIsRunning(false);
+    setConfirmCancel(false);
     setElapsedSeconds(0);
     setSecondsLeft(freshSecs);
     lastPhraseRotateRef.current = 0;
     saveActiveTimer(null);
+  };
+
+  const handleResetWhenIdle = () => {
+    if (isRunning) return;
+    handleCancelConfirmed();
   };
 
   useEffect(() => {
@@ -475,11 +475,10 @@ export function TimerView({
       ) {
         return;
       }
-      if (e.code === 'Space') {
+      // Space starts when idle ONLY — never pauses or stops a running timer!
+      if (e.code === 'Space' && !isRunning) {
         e.preventDefault();
-        handleToggleRunning();
-      } else if (e.key === 'r' || e.key === 'R') {
-        handleReset();
+        startTimer();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -487,6 +486,7 @@ export function TimerView({
   });
 
   const handleModeChange = (nextMode: TimerMode) => {
+    if (isRunning) return;
     const freshSecs = getPlannedDurationSeconds(
       nextMode,
       'focus',
@@ -494,7 +494,7 @@ export function TimerView({
     );
     targetEndTimeRef.current = null;
     startedAtRef.current = null;
-    setIsRunning(false);
+    setConfirmCancel(false);
     setMode(nextMode);
     setPhase('focus');
     setElapsedSeconds(0);
@@ -504,18 +504,32 @@ export function TimerView({
   };
 
   const handlePhaseChange = (nextPhase: 'focus' | 'break') => {
+    if (isRunning) return;
     const freshSecs = getPlannedDurationSeconds(mode, nextPhase, customMinutes);
     targetEndTimeRef.current = null;
-    setIsRunning(false);
+    setConfirmCancel(false);
     setPhase(nextPhase);
     setSecondsLeft(freshSecs);
     saveActiveTimer(null);
   };
 
+  const handleSelectTaskSafely = (nextTaskId: string | null) => {
+    if (isRunning) return;
+    onSelectTask(nextTaskId);
+    const saved = loadActiveTimer();
+    if (saved) {
+      saveActiveTimer({ ...saved, linkedTaskId: nextTaskId });
+    }
+  };
+
   const handleLogStopwatchSession = () => {
-    const mins = Math.max(1, Math.round(elapsedSeconds / 60));
+    const currentElapsed = startedAtRef.current
+      ? Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000))
+      : elapsedSeconds;
+    const mins = Math.max(1, Math.round(currentElapsed / 60));
     startedAtRef.current = null;
     setIsRunning(false);
+    setConfirmCancel(false);
     setElapsedSeconds(0);
     saveActiveTimer(null);
     onSessionComplete({
@@ -527,9 +541,10 @@ export function TimerView({
   };
 
   const handleCustomMinutesChange = (val: number) => {
+    if (isRunning) return;
     const safe = Math.min(180, Math.max(1, Number(val) || 1));
     setCustomMinutes(safe);
-    if (!isRunning && mode === 'custom' && phase === 'focus') {
+    if (mode === 'custom' && phase === 'focus') {
       setSecondsLeft(safe * 60);
     }
   };
@@ -564,14 +579,18 @@ export function TimerView({
           مؤقت التركيز
         </h1>
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          يُحفظ وقت المؤقت تلقائياً، حتى لو أُغلق المتصفح أو خرجت من التطبيق على هاتفك.
+          {isRunning
+            ? 'المؤقت يعمل الآن ولن يتوقف عند الضغط على أي زر أو الخروج من التطبيق حتى ينتهي الوقت أو تضغط «إلغاء».'
+            : 'يُحفظ وقت المؤقت تلقائياً ويستمر بالعد حتى لو خرجت من التطبيق على هاتفك.'}
         </p>
       </div>
 
       {/* Mode selector */}
       <div className="flex flex-wrap items-center gap-2">
         <div
-          className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1 dark:bg-slate-800/80"
+          className={`flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1 dark:bg-slate-800/80 ${
+            isRunning ? 'opacity-60' : ''
+          }`}
           role="tablist"
           aria-label="أنماط المؤقت"
         >
@@ -581,8 +600,9 @@ export function TimerView({
               type="button"
               role="tab"
               aria-selected={mode === m.id}
+              disabled={isRunning}
               onClick={() => handleModeChange(m.id)}
-              className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+              className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed ${
                 mode === m.id
                   ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -599,10 +619,11 @@ export function TimerView({
               type="number"
               min={1}
               max={180}
+              disabled={isRunning}
               value={customMinutes}
               onChange={(e) => handleCustomMinutesChange(Number(e.target.value))}
               aria-label="عدد الدقائق"
-              className="font-mono-num w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              className="font-mono-num w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
             />
             <span className="text-xs text-slate-500 dark:text-slate-400">
               دقيقة
@@ -617,8 +638,9 @@ export function TimerView({
           <div className="mb-6 flex items-center gap-5 text-xs font-semibold">
             <button
               type="button"
+              disabled={isRunning}
               onClick={() => handlePhaseChange('focus')}
-              className={`border-b-2 pb-1 transition-colors ${
+              className={`border-b-2 pb-1 transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
                 phase === 'focus'
                   ? 'border-amber-600 text-slate-900 dark:text-slate-100'
                   : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -628,8 +650,9 @@ export function TimerView({
             </button>
             <button
               type="button"
+              disabled={isRunning}
               onClick={() => handlePhaseChange('break')}
-              className={`border-b-2 pb-1 transition-colors ${
+              className={`border-b-2 pb-1 transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
                 phase === 'break'
                   ? 'border-emerald-600 text-slate-900 dark:text-slate-100'
                   : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -643,9 +666,10 @@ export function TimerView({
         <div className="mb-6 w-full max-w-xs">
           <select
             value={selectedTaskId || ''}
-            onChange={(e) => onSelectTask(e.target.value || null)}
+            disabled={isRunning}
+            onChange={(e) => handleSelectTaskSafely(e.target.value || null)}
             aria-label="ربط المؤقت بمهمة"
-            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-center text-xs font-medium text-slate-700 focus:border-amber-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-center text-xs font-medium text-slate-700 focus:border-amber-600 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
           >
             <option value="">جلسة حرة</option>
             {pendingTasks.map((t) => (
@@ -700,52 +724,76 @@ export function TimerView({
 
         {/* Controls */}
         <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-          <button
-            type="button"
-            onClick={handleReset}
-            aria-label="إعادة ضبط"
-            className="flex h-11 w-11 items-center justify-center rounded-lg border border-slate-300 text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            <RotateCcw className="h-4 w-4" />
-          </button>
+          {!isRunning ? (
+            <>
+              <button
+                type="button"
+                onClick={handleResetWhenIdle}
+                aria-label="إعادة ضبط"
+                className="flex h-11 w-11 items-center justify-center rounded-lg border border-slate-300 text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <RotateCcw className="h-4 w-4" />
+              </button>
 
-          <button
-            type="button"
-            onClick={handleToggleRunning}
-            className={`inline-flex h-11 min-w-[152px] items-center justify-center gap-2 whitespace-nowrap rounded-lg px-7 text-sm font-semibold text-white transition-colors ${
-              isRunning
-                ? 'bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600'
-                : phase === 'break'
-                ? 'bg-emerald-600 hover:bg-emerald-700'
-                : 'bg-amber-600 hover:bg-amber-700'
-            }`}
-          >
-            {isRunning ? (
-              <>
-                <Pause className="h-4 w-4" />
-                <span>إيقاف مؤقت</span>
-              </>
-            ) : (
-              <>
+              <button
+                type="button"
+                onClick={startTimer}
+                className={`inline-flex h-11 min-w-[152px] items-center justify-center gap-2 whitespace-nowrap rounded-lg px-7 text-sm font-semibold text-white transition-colors ${
+                  phase === 'break'
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-amber-600 hover:bg-amber-700'
+                }`}
+              >
                 <Play className="h-4 w-4" />
                 <span>
                   {mode === 'stopwatch' && elapsedSeconds > 0
                     ? 'متابعة'
                     : 'ابدأ الآن'}
                 </span>
-              </>
-            )}
-          </button>
+              </button>
+            </>
+          ) : confirmCancel ? (
+            <div className="flex flex-wrap items-center justify-center gap-2.5 rounded-xl border border-red-200 bg-red-50/80 px-4 py-2.5 dark:border-red-900/60 dark:bg-red-950/35">
+              <span className="text-xs font-semibold text-red-800 dark:text-red-300">
+                هل تريد إلغاء المؤقت؟
+              </span>
+              <button
+                type="button"
+                onClick={handleCancelConfirmed}
+                className="whitespace-nowrap rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+              >
+                نعم، إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmCancel(false)}
+                className="whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                إبقاء
+              </button>
+            </div>
+          ) : (
+            <>
+              {mode === 'stopwatch' && elapsedSeconds >= 60 && (
+                <button
+                  type="button"
+                  onClick={handleLogStopwatchSession}
+                  className="inline-flex h-11 items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 px-5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>حفظ وإنهاء</span>
+                </button>
+              )}
 
-          {mode === 'stopwatch' && elapsedSeconds >= 60 && (
-            <button
-              type="button"
-              onClick={handleLogStopwatchSession}
-              className="inline-flex h-11 items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-600 px-4 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-50 dark:border-emerald-500 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
-            >
-              <CheckCircle2 className="h-4 w-4" />
-              <span>حفظ الجلسة</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setConfirmCancel(true)}
+                className="inline-flex h-11 items-center gap-2 whitespace-nowrap rounded-lg border border-red-300 bg-white px-5 text-xs font-semibold text-red-700 transition-colors hover:bg-red-50 dark:border-red-800 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
+              >
+                <X className="h-4 w-4" />
+                <span>إلغاء المؤقت</span>
+              </button>
+            </>
           )}
         </div>
 
