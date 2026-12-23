@@ -52,67 +52,56 @@ jobs:
 
       - name: Apply app launcher icons and Android permissions
         run: |
-          python3 - <<'PY'
-          import os, subprocess, sys
-          try:
-              from PIL import Image
-          except ImportError:
-              subprocess.check_call([sys.executable, "-m", "pip", "install", "--break-system-packages", "--quiet", "pillow"])
-              from PIL import Image
+          if command -v magick >/dev/null 2>&1; then
+            RESIZE_CMD="magick"
+          elif command -v convert >/dev/null 2>&1; then
+            RESIZE_CMD="convert"
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
+            RESIZE_CMD="convert"
+          fi
 
-          sizes = {
-              "mipmap-mdpi": (48, 108),
-              "mipmap-hdpi": (72, 162),
-              "mipmap-xhdpi": (96, 216),
-              "mipmap-xxhdpi": (144, 324),
-              "mipmap-xxxhdpi": (192, 432),
+          resize_density() {
+            local folder="$1"
+            local legacy_px="$2"
+            local fg_px="$3"
+            local target="android/app/src/main/res/$folder"
+            if [ -d "$target" ]; then
+              "$RESIZE_CMD" public/pwa-512x512.png -resize "${legacy_px}x${legacy_px}" "$target/ic_launcher.png"
+              "$RESIZE_CMD" public/pwa-512x512.png -resize "${legacy_px}x${legacy_px}" "$target/ic_launcher_round.png"
+              "$RESIZE_CMD" public/pwa-maskable-512x512.png -resize "${fg_px}x${fg_px}" "$target/ic_launcher_foreground.png"
+            fi
           }
 
-          res_dir = "android/app/src/main/res"
-          any_icon = Image.open("public/pwa-512x512.png").convert("RGBA")
-          mask_icon = Image.open("public/pwa-maskable-512x512.png").convert("RGBA")
+          resize_density mipmap-mdpi 48 108
+          resize_density mipmap-hdpi 72 162
+          resize_density mipmap-xhdpi 96 216
+          resize_density mipmap-xxhdpi 144 324
+          resize_density mipmap-xxxhdpi 192 432
 
-          for folder, (legacy_px, fg_px) in sizes.items():
-              target = os.path.join(res_dir, folder)
-              if not os.path.isdir(target):
-                  continue
-              any_icon.resize((legacy_px, legacy_px), Image.Resampling.LANCZOS).save(
-                  os.path.join(target, "ic_launcher.png")
-              )
-              any_icon.resize((legacy_px, legacy_px), Image.Resampling.LANCZOS).save(
-                  os.path.join(target, "ic_launcher_round.png")
-              )
-              mask_icon.resize((fg_px, fg_px), Image.Resampling.LANCZOS).save(
-                  os.path.join(target, "ic_launcher_foreground.png")
-              )
-
-          bg_xml_path = os.path.join(res_dir, "values", "ic_launcher_background.xml")
-          if os.path.isdir(os.path.dirname(bg_xml_path)):
-              with open(bg_xml_path, "w", encoding="utf-8") as f:
-                  f.write(
-                      '<?xml version="1.0" encoding="utf-8"?>\n'
-                      '<resources>\n'
-                      '    <color name="ic_launcher_background">#0F172A</color>\n'
-                      '</resources>\n'
-                  )
-
-          manifest_path = "android/app/src/main/AndroidManifest.xml"
-          with open(manifest_path, "r", encoding="utf-8") as f:
-              manifest = f.read()
-
-          perms = [
-              '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
-              '    <uses-permission android:name="android.permission.VIBRATE" />',
-          ]
-          missing = [p for p in perms if p.strip() not in manifest]
-          if missing:
-              manifest = manifest.replace(
-                  "</manifest>",
-                  "\n" + "\n".join(missing) + "\n</manifest>"
-              )
-          with open(manifest_path, "w", encoding="utf-8") as f:
-              f.write(manifest)
-          PY
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const bgPath = "android/app/src/main/res/values/ic_launcher_background.xml";
+            if (fs.existsSync(path.dirname(bgPath))) {
+              fs.writeFileSync(
+                bgPath,
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <color name=\"ic_launcher_background\">#0F172A</color>\n</resources>\n",
+                "utf8"
+              );
+            }
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let manifest = fs.readFileSync(manifestPath, "utf8");
+            const perms = [
+              "    <uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" />",
+              "    <uses-permission android:name=\"android.permission.VIBRATE\" />",
+            ];
+            const missing = perms.filter((p) => !manifest.includes(p.trim()));
+            if (missing.length) {
+              manifest = manifest.replace("</manifest>", "\n" + missing.join("\n") + "\n</manifest>");
+              fs.writeFileSync(manifestPath, manifest, "utf8");
+            }
+          '
 
       - name: Build standalone Android APK
         working-directory: android
